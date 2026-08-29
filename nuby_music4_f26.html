@@ -55,6 +55,7 @@ function render(){
   if(today>ld){root.innerHTML=hdr+'<div class="cb"><div class="sc"><div class="si">✓</div><div class="sm">Semester complete</div><div class="ss">Great work this semester!</div></div></div>';return;}
   var wi=IT.filter(function(i){var d=new Date(i.dueAt);return d>=mon&&d<=sun;});
   var num=wn(today,dd);
+  if(num<1){var h0='<div class="ch"><div class="hl"><span class="cn">'+esc(CN)+'</span><span class="wp">Begins Soon</span></div></div>';root.innerHTML=h0+'<div class="cb"><div class="sc"><div class="si">📅</div><div class="sm">Course hasn’t started yet</div><div class="ss">Check back once the term begins</div></div></div>';return;}
   var h='<div class="ch"><div class="hl"><span class="cn">'+esc(CN)+'</span><span class="wp">Week '+num+'</span></div><span class="dr">'+range+'</span></div>';
   if(wi.length===0){root.innerHTML=h+'<div class="cb"><div class="nd">✔️ Nothing due this week</div></div>';return;}
   var bm={};
