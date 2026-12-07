@@ -140,14 +140,23 @@
         <select id="finalCol"></select>
       </div>
       <div id="groupWrap" class="hidden">
-        <label for="groupSel">Its assignment group (weighted course)</label>
+        <label for="groupSel">Its assignment group</label>
         <select id="groupSel"></select>
+      </div>
+      <div id="dropWrap" class="hidden">
+        <label for="dropSel">Group drops lowest</label>
+        <select id="dropSel"><option value="auto">Auto-detect</option><option value="0">None</option><option value="1">1 score</option><option value="2">2 scores</option><option value="3">3 scores</option></select>
       </div>
       <div>
         <label class="chk"><input type="checkbox" id="onlyMove"> Show only students who can still change</label>
       </div>
       <div style="margin-left:auto"><button class="act" onclick="window.print()">Print</button></div>
     </div>
+    <details class="noprint hidden" id="memberBox" style="margin:0 0 10px;font-size:13px">
+      <summary style="cursor:pointer;color:var(--muted)">Assignments in this group (<span id="memberCount"></span>) — check the ones that belong</summary>
+      <div id="memberList" style="display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:8px"></div>
+    </details>
+    <div id="checkMsg" class="noprint"></div>
     <p class="note noprint" id="whatNote" style="margin:0 0 6px"></p>
     <div class="summary" id="whatSum"></div>
     <div id="whatWarn"></div>
@@ -243,12 +252,10 @@ function load(text, fname){
   const finals = assign.slice().sort((a,b)=>rankFinal(b)-rankFinal(a));
   $("finalCol").innerHTML = assign.map(a=>`<option value="${a.i}">${esc(a.name)} (${a.pts} pts)</option>`).join("");
   if(finals.length) $("finalCol").value = finals[0].i;
-  if(S.weights){
-    $("groupSel").innerHTML = groups.map((g,k)=>`<option value="${k}">${esc(g.name)} — ${(S.weights[k]*100).toFixed(1)}%</option>`).join("");
-    const gk = groups.findIndex(g=>/exam|final|test/i.test(g.name));
-    if(gk>=0) $("groupSel").value = gk;
-  }
-  $("groupWrap").classList.toggle("hidden", !S.weights);
+  const hasGroups = groups.length>0;
+  $("groupSel").innerHTML = groups.map((g,k)=>`<option value="${k}">${esc(g.name)}${S.weights?` — ${(S.weights[k]*100).toFixed(1)}%`:""}</option>`).join("");
+  ["groupWrap","dropWrap","memberBox"].forEach(id=>$(id).classList.toggle("hidden", !hasGroups));
+  if(hasGroups) setupGroup(true);
 
   const course = (fname||"").replace(/\.csv$/i,"").replace(/^[\dT\-_:]+_?Grades-/,"").replace(/_+/g," ").trim();
   S.course = course;
@@ -326,46 +333,110 @@ function renderList(){
 
 /* ---------- Tab 2: what-if ---------- */
 function median(a){ a=a.filter(v=>isFinite(v)&&v>0).sort((x,y)=>x-y); if(!a.length) return NaN; const m=a.length>>1; return a.length%2?a[m]:(a[m-1]+a[m])/2; }
+const GUESS=/exam|midterm|final|test/i;
+// A cell as Canvas's Final Score sees it: ungraded = 0, excused = left out (null)
+function cellVal(st,i){ const c=(st.raw[i]||"").trim(); if(/^ex$/i.test(c)) return null; const v=num(c); return isNaN(v)?0:v; }
+const ptsOf = i => (S.assign.find(a=>a.i===i)||{pts:0}).pts;
+function combos(n,k){ const out=[]; const rec=(s,acc)=>{ if(acc.length===k){out.push(acc.slice());return;} for(let i=s;i<n;i++){acc.push(i);rec(i+1,acc);acc.pop();} }; rec(0,[]); return out; }
+// Group points after Canvas drops the N scores that hurt the group most
+function groupTotals(items,N){
+  const reg=items.filter(x=>x.p>0), xc=items.filter(x=>x.p<=0).reduce((a,x)=>a+x.s,0);
+  const E=reg.reduce((a,x)=>a+x.s,0), P=reg.reduce((a,x)=>a+x.p,0);
+  const k=Math.min(N, Math.max(0,reg.length-1));
+  if(k===0) return {e:E+xc,p:P};
+  let best=null;
+  for(const c of combos(reg.length,k)){
+    let e=E,p=P; c.forEach(i=>{e-=reg[i].s;p-=reg[i].p;});
+    const r=p>0?(e+xc)/p:-1;
+    if(!best||r>best.r+1e-12) best={r,e:e+xc,p};
+  }
+  return best;
+}
+function itemsFor(st, members, finalI, finalVal){
+  const out=[];
+  for(const i of members){ const v=(i===finalI && finalVal!=null)?finalVal:cellVal(st,i); if(v===null) continue; out.push({s:v,p:ptsOf(i)}); }
+  return out;
+}
+function matchCount(g, members, N){
+  let ok=0, n=0;
+  for(const st of S.students){ const want=num(st.raw[g.iP]); if(isNaN(want)) continue; n++;
+    if(Math.abs(groupTotals(itemsFor(st,members,null,null),N).e-want)<0.02) ok++; }
+  return {ok,n};
+}
+function bestDrop(g, members){
+  let best={N:0,ok:-1,n:0};
+  for(let N=0;N<=3;N++){ const m=matchCount(g,members,N); if(m.ok>best.ok) best={N,...m}; }
+  return best;
+}
+function members(){ return [...document.querySelectorAll("#memberList input:checked")].map(x=>+x.value); }
+function setMembers(list){
+  $("memberList").innerHTML = S.assign.map(a=>`<label class="chk" style="font-size:13px"><input type="checkbox" value="${a.i}" ${list.includes(a.i)?"checked":""}> ${esc(a.name)}</label>`).join("");
+  $("memberList").querySelectorAll("input").forEach(x=>x.addEventListener("change",render));
+}
+function setupGroup(pickGroup){
+  const fi=+$("finalCol").value;
+  const guess=S.assign.filter(a=>GUESS.test(a.name)||a.i===fi).map(a=>a.i);
+  if(pickGroup){
+    let bk=S.groups.findIndex(g=>GUESS.test(g.name)), bestOk=-1;
+    S.groups.forEach((g,k)=>{ const b=bestDrop(g,guess); if(b.ok>bestOk){ bestOk=b.ok; if(b.ok>b.n*0.5) bk=k; } });
+    $("groupSel").value = Math.max(0,bk);
+  }
+  setMembers(guess);
+}
+
 function renderWhat(){
   const fi=+$("finalCol").value, A=S.assign.find(a=>a.i===fi);
   if(!A){ $("whatTable").innerHTML=""; return; }
   const P=A.pts, iFS=S.col("Final Score"), iFP=S.col("Final Points");
-  const weighted=!!S.weights; let k=null, g=null, w=null;
-  // per-point effect on course %, per student
-  let denomOf;
-  if(weighted){
-    const gk=+$("groupSel").value; g=S.groups[gk]; w=S.weights[gk];
-    const med=median(S.students.map(st=>num(st.raw[g.iP])/num(st.raw[g.iS])*100));
-    denomOf = st => { const d=num(st.raw[g.iP])/num(st.raw[g.iS])*100; return (isFinite(d)&&d>0)?d:med; };
-    k = st => w*100/denomOf(st);
+  const weighted=!!S.weights, hasGroups=S.groups.length>0;
+  let scoreAt, groupInfo="";
+  const denOf = (()=>{ const med = iFP>=0 ? median(S.students.map(st=>num(st.raw[iFP])/num(st.raw[iFS])*100)) : NaN;
+    return st => { const d = iFP>=0 ? num(st.raw[iFP])/num(st.raw[iFS])*100 : NaN; return (isFinite(d)&&d>0)?d:med; }; })();
+  $("checkMsg").innerHTML="";
+  if(hasGroups){
+    const gk=+$("groupSel").value, g=S.groups[gk], mem=members();
+    if(!mem.includes(fi)) mem.push(fi);
+    $("memberCount").textContent = `${mem.length} checked`;
+    const det=bestDrop(g,mem);
+    const N = $("dropSel").value==="auto" ? det.N : +$("dropSel").value;
+    const m = matchCount(g,mem,N);
+    const good = m.n && m.ok/m.n >= 0.95;
+    $("checkMsg").innerHTML = good
+      ? `<div class="note" style="margin:0 0 8px;color:var(--A)">✓ Checked against Canvas: this setup reproduces the “${esc(g.name)}” totals for ${m.ok} of ${m.n} students.</div>`
+      : `<div class="warn">⚠ This setup only matches Canvas’s “${esc(g.name)}” totals for ${m.ok} of ${m.n} students. Check the group, which assignments are in it, and the drop rule before trusting these numbers.</div>`;
+    groupInfo = `The final is in “${esc(g.name)}”${N?`, which drops the lowest ${N===1?"score":N+" scores"}`:" (no dropped scores)"}${weighted?`, worth about ${(S.weights[gk]*100).toFixed(1)}% of the grade`:""}.`;
+    scoreAt = (st,x) => {
+      const fs=num(st.raw[iFS]);
+      const g0=groupTotals(itemsFor(st,mem,fi,0),N), gx=groupTotals(itemsFor(st,mem,fi,x),N);
+      if(weighted){ const w=S.weights[gk]; const r0=g0.p>0?g0.e/g0.p:0, rx=gx.p>0?gx.e/gx.p:0; return fs + w*100*(rx-r0); }
+      const fp=num(st.raw[iFP]), den=denOf(st);
+      return (fp - g0.e + gx.e)/(den - g0.p + gx.p)*100;
+    };
   } else {
-    const med = iFP>=0 ? median(S.students.map(st=>num(st.raw[iFP])/num(st.raw[iFS])*100)) : NaN;
-    denomOf = st => { const d= iFP>=0 ? num(st.raw[iFP])/num(st.raw[iFS])*100 : NaN; return (isFinite(d)&&d>0)?d:med; };
-    k = st => 100/denomOf(st);
+    groupInfo = "No assignment-group totals in this export, so dropped scores can’t be checked — treat these as estimates.";
+    scoreAt = (st,x) => num(st.raw[iFS]) + x*100/denOf(st);
   }
+
   const out=[]; const cnt={done:0,lock:0,move:0,check:0};
   for(const st of S.students){
     const cell=(st.raw[fi]||"").trim(), fs=num(st.raw[iFS]), cur=isNaN(fs)?"—":letter(fs);
     const o={name:st.name, fs, cur};
     if(cell!==""){
       const v=num(cell);
-      if(v===0){ o.status="check"; o.text=`0 recorded — check`; }
+      if(v===0){ o.status="check"; o.text="0 recorded — check"; }
       else { o.status="done"; o.text= isNaN(v)? `Done (${esc(cell)})` : `Done — ${v}/${P}`; }
     } else {
-      const kk=k(st), best=fs+kk*P; o.best=best; o.bestL=letter(best);
-      if(!isFinite(kk)){ o.status="lock"; o.text="Can’t estimate"; }
+      const best=scoreAt(st,P); o.best=best; o.bestL=isFinite(best)?letter(best):"—";
+      if(!isFinite(best)){ o.status="lock"; o.text="Can’t estimate"; }
       else if(o.bestL===cur){ o.status="lock"; o.text="Locked in"; }
       else {
-        const nextL=ORDER[ORDER.indexOf(cur)+1], need=Math.max(0,(threshold(nextL)-fs)/kk);
-        o.status="move"; o.nextL=nextL; o.need=need;
-        o.text=`Can move to ${nextL}`;
+        let need=P; for(let x=0;x<=P+1e-9;x+=0.25){ if(letter(scoreAt(st,x))!==cur){ need=x; break; } }
+        o.status="move"; o.nextL=letter(scoreAt(st,need)); o.need=need; o.text=`Can move to ${o.nextL}`;
       }
     }
     cnt[o.status]++; out.push(o);
   }
-  $("whatNote").innerHTML = weighted
-    ? `Weighted course detected. The final’s group (“${esc(g.name)}”) is worth about <b>${(w*100).toFixed(1)}%</b> of the grade. Students who haven’t taken the final already have it counted as zero, so their grade can only go up.`
-    : `Points-based course. A perfect ${P}-point final adds roughly <b>${(P/median(S.students.map(st=>denomOf(st)))*100).toFixed(1)}</b> percentage points. Students who haven’t taken it already have it counted as zero, so their grade can only go up.`;
+  $("whatNote").innerHTML = `${weighted?"Weighted course.":"Points-based course."} ${groupInfo} Students who haven’t taken the final already have it counted as zero, so their grade can only go up.`;
   $("printTitle2").textContent = `${S.course||"Course"} — Before the final: ${A.name}`;
   $("whatSum").innerHTML = [["done","Already took it"],["lock","Locked in"],["move","Can still change"],["check","0 recorded"]]
     .map(([s,l])=>`<div class="pill"><b>${cnt[s]}</b><small>${l}</small></div>`).join("");
@@ -375,7 +446,7 @@ function renderWhat(){
   const tagC={done:"t-done",lock:"t-lock",move:"t-move",check:"t-check"};
   $("whatTable").innerHTML = `<thead><tr><th>Student</th><th class="num">Now (%)</th><th class="ctr">Now</th><th class="num">Best possible</th><th>Status</th><th class="num">Needs on final</th></tr></thead><tbody>`+
     rows.map(o=>`<tr><td>${esc(o.name)}</td><td class="num">${fmt(o.fs)}</td><td class="ctr">${o.cur==="—"?"—":gTag(o.cur)}</td>
-      <td class="num">${o.best!=null?fmt(o.best)+" "+gTag(o.bestL):"—"}</td>
+      <td class="num">${o.best!=null&&isFinite(o.best)?fmt(o.best)+" "+gTag(o.bestL):"—"}</td>
       <td><span class="tag ${tagC[o.status]}">${o.text}</span></td>
       <td class="num">${o.status==="move"?`${(Math.ceil(o.need*2)/2).toFixed(1)} / ${P} <span class="note">(${Math.ceil(o.need/P*100)}%)</span>`:""}</td></tr>`).join("")+"</tbody>";
 }
@@ -404,7 +475,9 @@ function showTab(t){
   $("whatCard").classList.toggle("hidden", !S || t!=="what");
 }
 document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
-["scoreCol","cA","cB","cC","cD","roundUp","finalCol","groupSel","onlyMove"].forEach(id=>{ $(id).addEventListener("input",render); $(id).addEventListener("change",render); });
+["scoreCol","cA","cB","cC","cD","roundUp","dropSel","onlyMove"].forEach(id=>{ $(id).addEventListener("input",render); $(id).addEventListener("change",render); });
+$("finalCol").addEventListener("change",()=>{ if(S&&S.groups.length) setupGroup(false); render(); });
+$("groupSel").addEventListener("change",render);
 
 /* ---------- File input ---------- */
 const drop=$("drop"), fileIn=$("file");
