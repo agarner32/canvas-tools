@@ -457,7 +457,7 @@
       <div class="field">
         <label>Weekly module assignments</label>
         <textarea id="moduleSchedule" placeholder="One line per week — examples:&#10;Week 1: Modules 1 and 2&#10;Week 2: Modules 3 and 4&#10;Week 3: Module 5&#10;Week 4: Modules 6, 7 and 8"></textarea>
-        <p class="hint">Each line = one week. Announcements post on your selected days before that Sunday's 11:59 PM deadline.</p>
+        <p class="hint">Each line = one week. Announcements post on your selected days before that Sunday's 11:59 PM deadline. For a week off, add a line that says Spring Break.</p>
       </div>
     </div>
   </div>
@@ -587,10 +587,16 @@
   }
   function parseSchedule(text) {
     const lines = text.trim().split('\n').filter(l => l.trim());
-    return lines.map((line, i) => {
+    let lastWeek = 0;
+    return lines.map(line => {
+      // A line such as "Spring Break" uses up a calendar week but gets no number and no announcements
+      if (/^\s*(spring break|fall break|thanksgiving break|break|no class(es)?|holiday)\b/i.test(line)) return { isBreak: true };
       const colonIdx = line.indexOf(':');
       const modules = colonIdx >= 0 ? line.slice(colonIdx + 1).trim() : line.trim();
-      return { weekNum: i + 1, modules };
+      // Use the week number typed on the line; otherwise count up from the previous week
+      const typed = line.match(/^\s*week\s+(\d+)/i);
+      lastWeek = typed ? Number(typed[1]) : lastWeek + 1;
+      return { weekNum: lastWeek, modules };
     });
   }
   function buildAnnouncements(schedule, startDateStr) {
@@ -603,7 +609,8 @@
     const daysUntilSunday = dayOfWeek === 0 ? 0 : 7 - dayOfWeek;
     const firstSunday = addDays(start, daysUntilSunday);
 
-    schedule.forEach(({ weekNum, modules }, idx) => {
+    schedule.forEach(({ weekNum, modules, isBreak }, idx) => {
+      if (isBreak) return;
       const sunday = addDays(firstSunday, idx * 7);
       const shortDue = `${monthName(sunday)} ${sunday.getDate()} at 11:59 PM`;
       const activeDays = ALL_DAYS.filter(d => selectedDays.has(d.id));
@@ -644,7 +651,8 @@
     if (!startDate) return showAlert('alertPreview', 'warning', 'Please enter a semester start date.');
     if (!scheduleText) return showAlert('alertPreview', 'warning', 'Please enter your module schedule.');
     const schedule = parseSchedule(scheduleText);
-    $('weekCount').textContent = `${schedule.length} week${schedule.length !== 1 ? 's' : ''}`;
+    const weekTotal = schedule.filter(w => !w.isBreak).length;
+    $('weekCount').textContent = `${weekTotal} week${weekTotal !== 1 ? 's' : ''}`;
     currentAnnouncements = buildAnnouncements(schedule, startDate);
     const list = $('previewList');
     list.innerHTML = '';
@@ -763,8 +771,8 @@
   }
   // ── Live week counter ─────────────────────────────────────
   $('moduleSchedule').addEventListener('input', () => {
-    const lines = $('moduleSchedule').value.trim().split('\n').filter(l => l.trim());
-    $('weekCount').textContent = `${lines.length} week${lines.length !== 1 ? 's' : ''}`;
+    const count = parseSchedule($('moduleSchedule').value).filter(w => !w.isBreak).length;
+    $('weekCount').textContent = `${count} week${count !== 1 ? 's' : ''}`;
   });
 </script>
 </body>
