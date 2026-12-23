@@ -391,6 +391,16 @@
 
   .clear-btn:hover { color: var(--danger); }
 
+  .fill-intro { font-size: 13px; color: var(--text-mid); line-height: 1.5; margin-bottom: 14px; }
+  .card-body input[type="date"], .card-body input[type="time"], .card-body select {
+    width: 100%; padding: 8px 11px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+    font-family: 'DM Sans', sans-serif; font-size: 13px; color: var(--text); background: #fff;
+  }
+  .fill-table { margin-top: 10px; border-collapse: collapse; font-size: 13px; }
+  .fill-table th, .fill-table td { text-align: left; padding: 3px 22px 3px 0; }
+  .no-date { font-size: 12px; color: var(--text-muted); font-style: italic; padding: 4px 2px; }
+  body.saving .main { pointer-events: none; opacity: 0.6; }
+
   /* ── Column headers ── */
   .col-headers {
     display: grid;
@@ -551,11 +561,53 @@
     </div>
   </div>
 
-  <!-- Alerts -->
-  <div id="alertMain" class="alert"></div>
-
   <!-- Step 2: Toolbar (hidden until course loads) -->
   <div id="toolbarWrap" style="display:none">
+    <div class="card">
+      <div class="card-header">
+        <span class="step">2</span>
+        <h2>Fill in dates by module</h2>
+      </div>
+      <div class="card-body">
+        <p class="fill-intro">For classes that do one module per week. Fills in every graded item in modules named like "Module One" or "Week 1". Replaces any dates those items already have.</p>
+        <div class="three-col">
+          <div class="field">
+            <label for="fillFirst">Module 1 due date</label>
+            <input type="date" id="fillFirst" />
+          </div>
+          <div class="field">
+            <label for="fillTime">Time due</label>
+            <input type="time" id="fillTime" value="23:59" />
+          </div>
+          <div class="field">
+            <label for="fillBreak">Break week (optional)</label>
+            <input type="date" id="fillBreak" />
+            <p class="hint">Any day in the week off</p>
+          </div>
+          <div class="field">
+            <label for="fillOpen">Available from</label>
+            <select id="fillOpen">
+              <option value="week">Monday of that module's week</option>
+              <option value="one">Everything opens on one date</option>
+              <option value="skip">Leave as is</option>
+            </select>
+          </div>
+          <div class="field" id="fillOpenDateWrap" style="display:none">
+            <label for="fillOpenDate">Everything opens on</label>
+            <input type="date" id="fillOpenDate" />
+          </div>
+          <div class="field">
+            <label for="fillUntil">Until (hard close)</label>
+            <select id="fillUntil">
+              <option value="due">Same as the due date</option>
+              <option value="skip">Leave as is</option>
+            </select>
+          </div>
+        </div>
+        <button class="btn btn-accent" onclick="fillDates()" style="margin-top:14px">Fill in dates</button>
+      </div>
+    </div>
+
     <div class="toolbar">
       <div class="toolbar-group">
         <span class="toolbar-label">Filter</span>
@@ -564,14 +616,13 @@
           <option value="assignment">Assignments</option>
           <option value="quiz">Quizzes</option>
           <option value="discussion">Discussions</option>
-          <option value="page">Pages</option>
         </select>
       </div>
 
       <div class="toolbar-sep"></div>
 
       <div class="toolbar-group">
-        <span class="toolbar-label">Shift all dates</span>
+        <span class="toolbar-label" id="shiftLabel">Shift all dates</span>
         <div class="shift-row">
           <select id="shiftDir">
             <option value="forward">Forward</option>
@@ -579,7 +630,7 @@
           </select>
           <input type="number" id="shiftDays" value="7" min="1" max="365" />
           <span style="font-size:12px; color:var(--text-mid)">days</span>
-          <button class="btn btn-outline btn-sm" onclick="shiftAllDates()">Apply shift</button>
+          <button class="btn btn-outline btn-sm" onclick="shiftDates()">Apply shift</button>
         </div>
       </div>
 
@@ -587,7 +638,7 @@
 
       <div class="toolbar-group">
         <button class="btn btn-outline btn-sm" onclick="clearAllDates()">Clear all dates</button>
-        <button class="btn btn-outline btn-sm" onclick="reloadCourse()">↺ Reload</button>
+        <button class="btn btn-outline btn-sm" onclick="loadCourse()">↺ Reload</button>
       </div>
 
       <div class="legend" style="margin-left:auto">
@@ -604,6 +655,9 @@
     </div>
   </div>
 
+  <!-- Alerts -->
+  <div id="alertMain" class="alert"></div>
+
   <!-- Course content -->
   <div id="courseContent">
     <div class="state-box">
@@ -618,6 +672,7 @@
 <script>
   // ── Config ────────────────────────────────────────────────
   const PROXY = 'https://dry-darkness-f6c2.agarner32.workers.dev';
+  const FIELDS = ['due', 'availableFrom', 'until'];
 
   const $ = id => document.getElementById(id);
 
@@ -631,27 +686,30 @@
     const el = $('alertMain');
     el.className = `alert alert-${type} show`;
     el.innerHTML = msg;
+    el.scrollIntoView({ block: 'center' });
   }
 
   function hideAlert() {
-    const el = $('alertMain');
-    el.className = 'alert';
-    el.innerHTML = '';
+    $('alertMain').className = 'alert';
+    $('alertMain').innerHTML = '';
   }
+
+  function escHtml(str) {
+    return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  const plural = (n, word) => `${n} ${word}${n !== 1 ? 's' : ''}`;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   // ── API helpers ───────────────────────────────────────────
   function getToken()  { return $('apiToken').value.trim(); }
   function getDomain() { return $('canvasDomain').value.trim(); }
-  function getCourse() { return $('courseId').value.trim(); }
 
   async function canvasFetch(path, method = 'GET', body = null) {
     const url = `https://${getDomain()}${path}`;
     const opts = {
       method,
-      headers: {
-        'Authorization': `Bearer ${getToken()}`,
-        'Content-Type': 'application/json'
-      }
+      headers: { 'Authorization': `Bearer ${getToken()}`, 'Content-Type': 'application/json' }
     };
     if (body) opts.body = JSON.stringify(body);
     const res = await fetch(`${PROXY}?url=${encodeURIComponent(url)}`, opts);
@@ -659,39 +717,96 @@
     return res.json();
   }
 
-  // Canvas paginates — fetch all pages
+  // Canvas sends long lists in pages of 100. Ask for each page by number until one comes back short.
   async function canvasFetchAll(path) {
-    let results = [];
-    let url = `https://${getDomain()}${path}${path.includes('?') ? '&' : '?'}per_page=100`;
-    while (url) {
-      const res = await fetch(`${PROXY}?url=${encodeURIComponent(url)}`, {
-        headers: {
-          'Authorization': `Bearer ${getToken()}`,
-          'Content-Type': 'application/json'
-        }
-      });
-      if (!res.ok) throw new Error(`Canvas API error: ${res.status}`);
-      const data = await res.json();
-      results = results.concat(data);
-      // Check Link header for next page
-      const link = res.headers.get('Link') || '';
-      const nextMatch = link.match(/<([^>]+)>;\s*rel="next"/);
-      url = nextMatch ? nextMatch[1] : null;
+    const results = [];
+    for (let page = 1; page <= 50; page++) {
+      const data = await canvasFetch(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+      if (!Array.isArray(data)) throw new Error('Canvas sent back something unexpected');
+      results.push(...data);
+      if (data.length < 100) break;
     }
     return results;
   }
 
-  // ── Data storage ──────────────────────────────────────────
-  let courseData = []; // Array of { module, items: [{id, type, title, due, availableFrom, until, originalDue, originalFrom, originalUntil}] }
-  let modifiedItems = new Set();
+  // ── Date helpers (all in this computer's time zone) ───────
+  const pad = n => String(n).padStart(2, '0');
+
+  function toLocalInput(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  // 11:59 PM means the end of that minute, the same as Canvas does it
+  function fromLocalInput(val) {
+    if (!val) return null;
+    const d = new Date(val);
+    if (d.getHours() === 23 && d.getMinutes() === 59) d.setSeconds(59);
+    return d.toISOString();
+  }
+
+  // Move by calendar days so 11:59 PM stays 11:59 PM across daylight saving
+  function shiftISO(iso, days) {
+    const d = new Date(iso);
+    d.setDate(d.getDate() + days);
+    return d.toISOString();
+  }
+
+  function parseDay(str) {
+    const [y, m, d] = str.split('-').map(Number);
+    return new Date(y, m - 1, d);
+  }
+  function plusDays(d, n) {
+    const r = new Date(d);
+    r.setDate(r.getDate() + n);
+    return r;
+  }
+  function mondayOf(d) { return plusDays(d, d.getDay() === 0 ? -6 : 1 - d.getDay()); }
+  function shortDay(d) { return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }); }
+  function sameMinute(a, b) {
+    if (!a || !b) return !a && !b;
+    return Math.floor(new Date(a) / 60000) === Math.floor(new Date(b) / 60000);
+  }
+
+  // ── Data ──────────────────────────────────────────────────
+  // courseData: [{ name, number, items: [{ key, kind, id, type, title, due, availableFrom, until, original, ... }] }]
+  let courseData = [];
+  let loadedCourse = '';   // saves always go to the course that was loaded, even if the ID box is edited later
+  let checked = new Set();
+
+  const allItems = () => courseData.flatMap(m => m.items);
+  const findItem = key => allItems().find(i => i.key === key);
+  const changedFields = item => FIELDS.filter(f => !sameMinute(item[f], item.original[f]));
+  const isChanged = item => changedFields(item).length > 0;
+  const changedItems = () => allItems().filter(isChanged);
+
+  const NUMBER_WORDS = ['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve',
+    'thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen','twenty'];
+
+  // "Module Nine - Music of..." → 9, "Week 3: ..." → 3, "How to Use Canvas" → null
+  function moduleNumber(name) {
+    const m = String(name).match(/^\s*(?:module|week|unit)\s*#?\s*(\d+|[a-z]+)\b/i);
+    if (!m) return null;
+    const n = /^\d+$/.test(m[1]) ? Number(m[1]) : NUMBER_WORDS.indexOf(m[1].toLowerCase());
+    return n > 0 ? n : null;
+  }
+
+  function makeItem(kind, id, type, title, due, from, until, extra = {}) {
+    return {
+      key: `${kind}-${id}`, kind, id, type, title,
+      due: due || null, availableFrom: from || null, until: until || null,
+      original: { due: due || null, availableFrom: from || null, until: until || null },
+      graded: kind === 'assignment', failed: false, ...extra
+    };
+  }
 
   // ── Load course ───────────────────────────────────────────
   async function loadCourse() {
-    const token  = getToken();
-    const domain = getDomain();
-    const course = getCourse();
-    if (!token)  return showAlert('warning', 'Please enter your API token.');
-    if (!course) return showAlert('warning', 'Please enter a course ID.');
+    const course = $('courseId').value.trim();
+    if (!getToken()) return showAlert('warning', 'Please enter your API token.');
+    if (!/^\d+$/.test(course)) return showAlert('warning', 'Please enter a course ID (just the number).');
+    if (changedItems().length && !confirm('Loading will discard your unsaved changes. Continue?')) return;
 
     hideAlert();
     const btn = $('loadBtn');
@@ -699,131 +814,161 @@
     btn.innerHTML = '<span class="spinner"></span> Loading...';
     $('courseContent').innerHTML = '<div class="state-box"><span class="spinner"></span> Fetching course data from Canvas...</div>';
     $('toolbarWrap').style.display = 'none';
-    $('saveBtn').disabled = true;
-    modifiedItems.clear();
     courseData = [];
+    checked.clear();
+    updateSaveBtn();
 
     try {
-      // 1. Get modules
-      const modules = await canvasFetchAll(`/api/v1/courses/${course}/modules`);
-
-      // 2. For each module get items
+      const base = `/api/v1/courses/${course}`;
+      const assignments = await canvasFetchAll(`${base}/assignments?override_assignment_dates=false`);
+      const modules = await canvasFetchAll(`${base}/modules?include[]=items`);
       for (const mod of modules) {
-        const items = await canvasFetchAll(`/api/v1/courses/${course}/modules/${mod.id}/items`);
-
-        const enriched = [];
-        for (const item of items) {
-          const type = item.type ? item.type.toLowerCase() : '';
-          if (!['assignment','quiz','discussion','page','discussiontopic'].includes(type)) continue;
-
-          let due = null, availFrom = null, until = null, itemId = item.content_id || item.id;
-          let normalizedType = type;
-
-          try {
-            if (type === 'assignment') {
-              const d = await canvasFetch(`/api/v1/courses/${course}/assignments/${itemId}`);
-              due       = d.due_at || null;
-              availFrom = d.unlock_at || null;
-              until     = d.lock_at || null;
-            } else if (type === 'quiz') {
-              const d = await canvasFetch(`/api/v1/courses/${course}/quizzes/${itemId}`);
-              due       = d.due_at || null;
-              availFrom = d.unlock_at || null;
-              until     = d.lock_at || null;
-            } else if (type === 'discussion' || type === 'discussiontopic') {
-              const d = await canvasFetch(`/api/v1/courses/${course}/discussion_topics/${itemId}`);
-              due       = d.assignment ? d.assignment.due_at : null;
-              availFrom = d.delayed_post_at || null;
-              until     = d.lock_at || null;
-              normalizedType = 'discussion';
-            } else if (type === 'page') {
-              // Pages use url slug
-              const d = await canvasFetch(`/api/v1/courses/${course}/pages/${item.page_url || itemId}`);
-              availFrom = d.unlock_at || null;
-              until     = d.lock_at || null;
-              normalizedType = 'page';
-            }
-          } catch(e) {
-            // Skip items we can't fetch
-          }
-
-          enriched.push({
-            id: itemId,
-            moduleItemId: item.id,
-            type: normalizedType,
-            title: item.title,
-            pageUrl: item.page_url,
-            due,
-            availableFrom: availFrom,
-            until,
-            originalDue: due,
-            originalFrom: availFrom,
-            originalUntil: until
-          });
-        }
-
-        if (enriched.length > 0) {
-          courseData.push({ module: mod, items: enriched });
+        if (!mod.items || mod.items.length < (mod.items_count || 0)) {
+          mod.items = await canvasFetchAll(`${base}/modules/${mod.id}/items`);
         }
       }
 
+      // Every graded thing in Canvas (quiz, discussion, New Quiz) is an assignment underneath
+      const byId = {}, byQuiz = {}, byTopic = {};
+      for (const a of assignments) {
+        byId[a.id] = a;
+        if (a.quiz_id) byQuiz[a.quiz_id] = a;
+        if (a.discussion_topic) byTopic[a.discussion_topic.id] = a;
+      }
+      const lookup = (type, id) => type === 'Quiz' ? byQuiz[id] : type === 'Discussion' ? byTopic[id] : byId[id];
+      const moduleItems = modules.flatMap(m => m.items);
+
+      // Ungraded quizzes and discussions are not in that list, so get them only if there are any
+      const ungradedQuiz = {}, ungradedTopic = {};
+      if (moduleItems.some(i => i.type === 'Quiz' && !byQuiz[i.content_id]))
+        for (const q of await canvasFetchAll(`${base}/quizzes`)) ungradedQuiz[q.id] = q;
+      if (moduleItems.some(i => i.type === 'Discussion' && !byTopic[i.content_id]))
+        for (const t of await canvasFetchAll(`${base}/discussion_topics`)) ungradedTopic[t.id] = t;
+
+      const typeOf = a => a.discussion_topic ? 'discussion' : (a.quiz_id || a.is_quiz_assignment || a.is_quiz_lti_assignment) ? 'quiz' : 'assignment';
+      const fromAssignment = a => makeItem('assignment', a.id, typeOf(a), a.name, a.due_at, a.unlock_at, a.lock_at, { hasOverrides: !!a.has_overrides });
+
+      const seen = new Set();
+      for (const mod of modules) {
+        const items = [];
+        for (const mi of mod.items) {
+          if (!['Assignment', 'Quiz', 'Discussion'].includes(mi.type)) continue;
+          const id = mi.content_id, a = lookup(mi.type, id);
+          let item;
+          if (a) item = fromAssignment(a);
+          else if (mi.type === 'Quiz' && ungradedQuiz[id]) {
+            const q = ungradedQuiz[id];
+            item = makeItem('quiz', id, 'quiz', q.title, q.due_at, q.unlock_at, q.lock_at);
+          } else if (mi.type === 'Discussion' && ungradedTopic[id]) {
+            const t = ungradedTopic[id];
+            item = makeItem('topic', id, 'discussion', t.title, null, t.delayed_post_at, t.lock_at);
+          } else item = makeItem('unknown', mi.id, mi.type.toLowerCase(), mi.title, null, null, null, { failed: true });
+          if (seen.has(item.key)) continue;   // the same item can sit in two modules; the first one counts
+          seen.add(item.key);
+          items.push(item);
+        }
+        if (items.length) courseData.push({ name: mod.name, number: moduleNumber(mod.name), items });
+      }
+
+      const loose = assignments.map(fromAssignment).filter(i => !seen.has(i.key));
+      if (loose.length) courseData.push({ name: 'Not in any module', number: null, items: loose });
+
+      loadedCourse = course;
       renderCourse();
       $('toolbarWrap').style.display = 'block';
-      $('statusBar').textContent = `${courseData.reduce((a,m) => a + m.items.length, 0)} items loaded`;
-
-    } catch(e) {
-      showAlert('danger', `Failed to load course. Please check your API token and course ID.<br><small>${e.message}</small>`);
-      $('courseContent').innerHTML = '<div class="state-box"><div class="icon">⚠️</div><strong>Could not load course</strong>Check your connection details above.</div>';
+      const failed = allItems().filter(i => i.failed).length;
+      if (failed) showAlert('warning', `⚠️ ${plural(failed, 'item')} couldn't be read from Canvas. They are marked below and won't be changed. Reload to try again.`);
+    } catch (e) {
+      courseData = [];
+      showAlert('danger', `Failed to load course. Please check your API token and course ID, or wait a few minutes and try again.<br><small>${escHtml(e.message)}</small>`);
+      $('courseContent').innerHTML = '<div class="state-box"><div class="icon">⚠️</div><strong>Could not load course</strong>Nothing in Canvas was changed.</div>';
     }
 
     btn.disabled = false;
     btn.textContent = 'Load course';
+    updateSaveBtn();
   }
 
-  async function reloadCourse() {
-    if (modifiedItems.size > 0) {
-      if (!confirm('Reload will discard unsaved changes. Continue?')) return;
+  // ── Fill in dates by module ───────────────────────────────
+  // Works out one due date per module number, a week apart, skipping the break week
+  function moduleDueDates(firstDue, breakDay, count) {
+    const breakStart = breakDay ? mondayOf(breakDay) : null;
+    const breakEnd = breakDay ? plusDays(breakStart, 6) : null;
+    const dates = [];
+    for (let week = 0; dates.length < count; week++) {
+      const due = plusDays(firstDue, week * 7);
+      if (breakStart && due >= breakStart && due <= breakEnd) continue;
+      dates.push(due);
     }
-    await loadCourse();
+    return dates;
+  }
+
+  function atTime(day, time) { return fromLocalInput(`${day.getFullYear()}-${pad(day.getMonth()+1)}-${pad(day.getDate())}T${time}`); }
+
+  function fillDates() {
+    hideAlert();
+    if (!$('fillFirst').value) return showAlert('warning', 'Please enter the due date for Module 1.');
+    const openMode = $('fillOpen').value;
+    if (openMode === 'one' && !$('fillOpenDate').value) return showAlert('warning', 'Please enter the date everything should open.');
+    const numbered = courseData.filter(m => m.number);
+    if (!numbered.length) return showAlert('warning', 'No numbered modules found. Module names need to start with something like "Module One" or "Week 1".');
+
+    const time = $('fillTime').value || '23:59';
+    const firstDue = parseDay($('fillFirst').value);
+    const breakDay = $('fillBreak').value ? parseDay($('fillBreak').value) : null;
+    const dues = moduleDueDates(firstDue, breakDay, Math.max(...numbered.map(m => m.number)));
+    const lastDue = dues[dues.length - 1];
+    if (breakDay && (breakDay < firstDue || breakDay > lastDue)) {
+      return showAlert('warning', `The break week (${shortDay(breakDay)}, ${breakDay.getFullYear()}) isn't between the first and last due dates. Please check the year.`);
+    }
+    if (openMode === 'one' && parseDay($('fillOpenDate').value) > firstDue) {
+      return showAlert('warning', 'The opening date is after Module 1 is due. Please check it.');
+    }
+
+    let count = 0;
+    const rows = [];
+    for (const mod of [...numbered].sort((a, b) => a.number - b.number)) {
+      const day = dues[mod.number - 1];
+      const opens = openMode === 'one' ? parseDay($('fillOpenDate').value) : mondayOf(day);
+      const items = mod.items.filter(i => i.graded && !i.failed);
+      for (const item of items) {
+        item.due = atTime(day, time);
+        if (openMode !== 'skip') item.availableFrom = atTime(opens, '00:00');
+        if ($('fillUntil').value === 'due') item.until = item.due;
+        count++;
+      }
+      rows.push(`<tr><td>Module ${mod.number}</td><td>${openMode === 'skip' ? 'no change' : shortDay(opens)}</td><td>${shortDay(day)}</td><td>${plural(items.length, 'item')}</td></tr>`);
+    }
+    renderCourse();
+    showAlert('info', `<strong>Filled in ${plural(count, 'item')}. Nothing has gone to Canvas yet.</strong> Look these over, then click "Save" at the top.
+      <table class="fill-table"><tr><th>Module</th><th>Opens</th><th>Due</th><th></th></tr>${rows.join('')}</table>`);
   }
 
   // ── Render ────────────────────────────────────────────────
   const TYPE_META = {
     assignment: { icon: '📝', label: 'Assignment', iconClass: 'icon-assignment' },
     quiz:       { icon: '✅', label: 'Quiz',       iconClass: 'icon-quiz' },
-    discussion: { icon: '💬', label: 'Discussion', iconClass: 'icon-discussion' },
-    page:       { icon: '📄', label: 'Page',       iconClass: 'icon-page' }
+    discussion: { icon: '💬', label: 'Discussion', iconClass: 'icon-discussion' }
   };
 
-  function toLocalInput(isoStr) {
-    if (!isoStr) return '';
-    const d = new Date(isoStr);
-    const pad = n => String(n).padStart(2,'0');
-    return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  }
+  const visibleItems = mod => $('filterType').value === 'all' ? mod.items : mod.items.filter(i => i.type === $('filterType').value);
 
-  function fromLocalInput(val) {
-    if (!val) return null;
-    return new Date(val).toISOString();
+  function dateCell(item, field, cls, label) {
+    let inner;
+    if (item.failed) inner = '<span class="no-date">not loaded</span>';
+    else if (field === 'due' && item.kind === 'topic') inner = '<span class="no-date">ungraded</span>';
+    else inner = `
+      <input type="datetime-local" data-key="${item.key}" data-field="${field}" aria-label="${label}: ${escHtml(item.title)}"
+        value="${toLocalInput(item[field])}" onchange="onDateChange('${item.key}','${field}',this.value)" />
+      <button class="clear-btn" onclick="clearDate('${item.key}','${field}')" title="Clear" aria-label="Clear ${label}">×</button>`;
+    return `<div class="date-cell ${cls}"><div class="date-cell-header">${label}</div><div class="date-input-wrap">${inner}</div></div>`;
   }
 
   function renderCourse() {
-    const filterType = $('filterType') ? $('filterType').value : 'all';
-    const content = $('courseContent');
-
-    if (courseData.length === 0) {
-      content.innerHTML = '<div class="state-box"><div class="icon">📭</div><strong>No modules found</strong>This course has no modules or no supported item types.</div>';
-      return;
-    }
-
     let html = '';
-    let totalVisible = 0;
-
-    for (const { module, items } of courseData) {
-      const filtered = filterType === 'all' ? items : items.filter(i => i.type === filterType);
-      if (filtered.length === 0) continue;
-      totalVisible += filtered.length;
-
+    courseData.forEach((mod, mi) => {
+      const items = visibleItems(mod);
+      if (!items.length) return;
       html += `
         <div class="module-section">
           <div class="col-headers">
@@ -834,232 +979,146 @@
             <div class="col-header until">Until (hard close)</div>
           </div>
           <div class="module-header">
-            <span>📦</span>
-            <span>${escHtml(module.name)}</span>
-            <span class="mod-count">${filtered.length} item${filtered.length !== 1 ? 's' : ''}</span>
+            <input type="checkbox" aria-label="Check everything in ${escHtml(mod.name)}" onchange="checkModule(${mi}, this.checked)" ${items.every(i => checked.has(i.key)) ? 'checked' : ''} />
+            <span>${escHtml(mod.name)}</span>
+            <span class="mod-count">${plural(items.length, 'item')}</span>
           </div>
-          <div class="module-items">
-      `;
-
-      for (const item of filtered) {
+          <div class="module-items">`;
+      for (const item of items) {
         const meta = TYPE_META[item.type] || TYPE_META.assignment;
-        const isModified = modifiedItems.has(item.id);
-        const rowId = `row-${item.id}`;
-
         html += `
-          <div class="item-row${isModified ? ' modified' : ''}" id="${rowId}">
-            <div class="item-check">
-              <input type="checkbox" data-id="${item.id}" />
-            </div>
+          <div class="item-row${isChanged(item) ? ' modified' : ''}" id="row-${item.key}">
+            <div class="item-check"><input type="checkbox" aria-label="Check ${escHtml(item.title)}" ${checked.has(item.key) ? 'checked' : ''} onchange="checkItem('${item.key}', this.checked)" /></div>
             <div class="item-name">
               <div class="item-icon ${meta.iconClass}">${meta.icon}</div>
               <div>
                 <div class="item-title">${escHtml(item.title)}</div>
-                <div class="item-type-tag">${meta.label}</div>
+                <div class="item-type-tag">${meta.label}${item.hasOverrides ? ' · also has dates for certain students or sections' : ''}</div>
               </div>
             </div>
-            <div class="date-cell due">
-              <div class="date-cell-header">Due</div>
-              <div class="date-input-wrap">
-                <input type="datetime-local" data-id="${item.id}" data-field="due"
-                  value="${toLocalInput(item.due)}"
-                  onchange="onDateChange('${item.id}','due',this.value)" />
-                <button class="clear-btn" onclick="clearDate('${item.id}','due')" title="Clear">×</button>
-              </div>
-            </div>
-            <div class="date-cell avail">
-              <div class="date-cell-header">Available from</div>
-              <div class="date-input-wrap">
-                <input type="datetime-local" data-id="${item.id}" data-field="availableFrom"
-                  value="${toLocalInput(item.availableFrom)}"
-                  onchange="onDateChange('${item.id}','availableFrom',this.value)" />
-                <button class="clear-btn" onclick="clearDate('${item.id}','availableFrom')" title="Clear">×</button>
-              </div>
-            </div>
-            <div class="date-cell until">
-              <div class="date-cell-header">Until (hard close)</div>
-              <div class="date-input-wrap">
-                <input type="datetime-local" data-id="${item.id}" data-field="until"
-                  value="${toLocalInput(item.until)}"
-                  onchange="onDateChange('${item.id}','until',this.value)" />
-                <button class="clear-btn" onclick="clearDate('${item.id}','until')" title="Clear">×</button>
-              </div>
-            </div>
-          </div>
-        `;
+            ${dateCell(item, 'due', 'due', 'Due')}
+            ${dateCell(item, 'availableFrom', 'avail', 'Available from')}
+            ${dateCell(item, 'until', 'until', 'Until (hard close)')}
+          </div>`;
       }
-
-      html += `</div></div>`;
-    }
-
-    if (totalVisible === 0) {
-      content.innerHTML = '<div class="state-box"><div class="icon">🔍</div><strong>No items match the filter</strong>Try a different item type.</div>';
-    } else {
-      content.innerHTML = html;
-    }
-
+      html += '</div></div>';
+    });
+    $('courseContent').innerHTML = html || '<div class="state-box"><div class="icon">🔍</div><strong>Nothing to show</strong>Try a different item type.</div>';
     updateSaveBtn();
   }
 
-  function escHtml(str) {
-    return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-  }
-
-  // ── Date change tracking ──────────────────────────────────
-  function findItem(id) {
-    for (const { items } of courseData) {
-      const item = items.find(i => String(i.id) === String(id));
-      if (item) return item;
-    }
-    return null;
-  }
-
-  function onDateChange(id, field, val) {
-    const item = findItem(id);
-    if (!item) return;
-    item[field] = val ? fromLocalInput(val) : null;
-    markModified(id);
-  }
-
-  function clearDate(id, field) {
-    const item = findItem(id);
-    if (!item) return;
-    item[field] = null;
-    // Update the input
-    const inp = document.querySelector(`input[data-id="${id}"][data-field="${field}"]`);
-    if (inp) inp.value = '';
-    markModified(id);
-  }
-
-  function markModified(id) {
-    modifiedItems.add(String(id));
-    const row = document.getElementById(`row-${id}`);
-    if (row) row.classList.add('modified');
+  // ── Editing ───────────────────────────────────────────────
+  function onDateChange(key, field, val) {
+    const item = findItem(key);
+    item[field] = fromLocalInput(val);
+    document.getElementById(`row-${key}`).classList.toggle('modified', isChanged(item));
     updateSaveBtn();
+  }
+
+  function clearDate(key, field) {
+    document.querySelector(`input[data-key="${key}"][data-field="${field}"]`).value = '';
+    onDateChange(key, field, '');
+  }
+
+  function checkItem(key, on) { on ? checked.add(key) : checked.delete(key); renderCourse(); }
+  function checkModule(index, on) {
+    visibleItems(courseData[index]).forEach(i => on ? checked.add(i.key) : checked.delete(i.key));
+    renderCourse();
   }
 
   function updateSaveBtn() {
-    const btn = $('saveBtn');
-    btn.disabled = modifiedItems.size === 0;
-    btn.textContent = modifiedItems.size > 0 ? `Save ${modifiedItems.size} change${modifiedItems.size !== 1 ? 's' : ''}` : 'Save changes';
-    $('statusBar').textContent = modifiedItems.size > 0 ? `${modifiedItems.size} unsaved change${modifiedItems.size !== 1 ? 's' : ''}` : `${courseData.reduce((a,m) => a + m.items.length, 0)} items loaded`;
+    const n = changedItems().length;
+    $('saveBtn').disabled = n === 0;
+    $('saveBtn').textContent = n ? `Save ${plural(n, 'change')}` : 'Save changes';
+    $('statusBar').textContent = n ? plural(n, 'unsaved change') : plural(allItems().length, 'item') + ' loaded';
+    $('shiftLabel').textContent = checked.size ? `Shift ${plural(checked.size, 'checked item')}` : 'Shift all dates';
   }
 
-  // ── Filter ────────────────────────────────────────────────
-  function applyFilters() { renderCourse(); }
+  function applyFilters() { checked.clear(); renderCourse(); }
 
-  // ── Shift all dates ───────────────────────────────────────
-  function shiftAllDates() {
-    const days = parseInt($('shiftDays').value) || 7;
-    const dir  = $('shiftDir').value === 'forward' ? 1 : -1;
-    const ms   = dir * days * 24 * 60 * 60 * 1000;
-
+  // Checked items only, or everything showing if nothing is checked
+  function shiftDates() {
+    const n = Math.abs(parseInt($('shiftDays').value)) || 0;
+    if (!n) return showAlert('warning', 'Please enter how many days to shift.');
+    const days = $('shiftDir').value === 'forward' ? n : -n;
     let count = 0;
-    for (const { items } of courseData) {
-      for (const item of items) {
-        if (item.due)           { item.due           = shiftISO(item.due, ms);           count++; }
-        if (item.availableFrom) { item.availableFrom = shiftISO(item.availableFrom, ms); }
-        if (item.until)         { item.until         = shiftISO(item.until, ms);         }
-        modifiedItems.add(String(item.id));
-      }
+    for (const item of courseData.flatMap(visibleItems)) {
+      if (item.failed || (checked.size && !checked.has(item.key))) continue;
+      const had = FIELDS.filter(f => item[f]);
+      had.forEach(f => item[f] = shiftISO(item[f], days));
+      if (had.length) count++;
     }
-
     renderCourse();
-    showAlert('info', `✓ Shifted all dates ${dir > 0 ? 'forward' : 'back'} by ${days} day${days !== 1 ? 's' : ''}. Review and click "Save changes" when ready.`);
+    if (!count) return showAlert('warning', 'Those items have no dates to shift.');
+    showAlert('info', `✓ Moved ${plural(count, 'item')} ${days > 0 ? 'forward' : 'back'} ${plural(n, 'day')}. Nothing has gone to Canvas yet. Look it over, then click "Save" at the top.`);
   }
 
-  function shiftISO(iso, ms) {
-    if (!iso) return null;
-    return new Date(new Date(iso).getTime() + ms).toISOString();
-  }
-
-  // ── Clear all dates ───────────────────────────────────────
   function clearAllDates() {
-    if (!confirm('Clear ALL dates from every item in this course? This cannot be undone without reloading.')) return;
-    for (const { items } of courseData) {
-      for (const item of items) {
-        item.due = null; item.availableFrom = null; item.until = null;
-        modifiedItems.add(String(item.id));
-      }
-    }
+    if (!confirm('Clear every date on this screen? Canvas won\'t change until you click Save.')) return;
+    for (const item of allItems()) if (!item.failed) FIELDS.forEach(f => item[f] = null);
     renderCourse();
-    showAlert('warning', 'All dates cleared. Click "Save changes" to apply, or click ↺ Reload to discard.');
+    showAlert('warning', 'All dates cleared on this screen. Click "Save" to remove them from Canvas too, or Reload to get them back.');
   }
 
-  // ── Save changes ──────────────────────────────────────────
+  // ── Save ──────────────────────────────────────────────────
+  // Sends only the dates that changed, then checks Canvas's answer to be sure they stuck
+  async function saveItem(item) {
+    const API = item.kind === 'topic'
+      ? { availableFrom: 'delayed_post_at', until: 'lock_at' }
+      : { due: 'due_at', availableFrom: 'unlock_at', until: 'lock_at' };
+    const fields = changedFields(item).filter(f => API[f]);
+    const dates = {};
+    fields.forEach(f => dates[API[f]] = item[f]);
+    const base = `/api/v1/courses/${loadedCourse}`;
+    const reply = item.kind === 'topic' ? await canvasFetch(`${base}/discussion_topics/${item.id}`, 'PUT', dates)
+      : item.kind === 'quiz' ? await canvasFetch(`${base}/quizzes/${item.id}`, 'PUT', { quiz: dates })
+      : await canvasFetch(`${base}/assignments/${item.id}?override_assignment_dates=false`, 'PUT', { assignment: dates });
+    if (fields.some(f => !sameMinute(reply[API[f]], item[f]))) throw new Error('Canvas did not keep the new date');
+    fields.forEach(f => item.original[f] = item[f]);
+  }
+
   async function saveAllChanges() {
-    if (modifiedItems.size === 0) return;
-    const course = getCourse();
+    const toSave = changedItems();
+    if (!toSave.length) return;
+    const bad = toSave.filter(i => (i.availableFrom && i.due && i.availableFrom > i.due) || (i.due && i.until && !sameMinute(i.due, i.until) && i.until < i.due)
+      || (i.availableFrom && i.until && i.availableFrom > i.until));
+    if (bad.length) return showAlert('warning', `Nothing was saved. These have dates out of order (they should go Available from, Due, Until):<br>• ${bad.map(i => escHtml(i.title)).join('<br>• ')}`);
 
-    const btn = $('saveBtn');
-    btn.disabled = true;
-    btn.textContent = 'Saving...';
     hideAlert();
+    document.body.classList.add('saving');
+    $('loadBtn').disabled = $('saveBtn').disabled = true;
+    $('saveBtn').textContent = 'Saving...';
+    $('progressWrap').classList.add('show');
+    $('progressFill').style.width = '0%';
 
-    const progress  = $('progressWrap');
-    const fill      = $('progressFill');
-    const pText     = $('progressText');
-    progress.classList.add('show');
-
-    const toSave = [];
-    for (const { items } of courseData) {
-      for (const item of items) {
-        if (modifiedItems.has(String(item.id))) toSave.push(item);
-      }
-    }
-
-    let saved = 0, errors = 0;
-    const total = toSave.length;
-
+    const failed = [];
+    let done = 0, streak = 0, stopped = false;
     for (const item of toSave) {
       try {
-        await saveItem(course, item);
-        saved++;
-        item.originalDue   = item.due;
-        item.originalFrom  = item.availableFrom;
-        item.originalUntil = item.until;
-      } catch(e) {
-        console.error('Save error for', item.title, e);
-        errors++;
+        await saveItem(item);
+        streak = 0;
+      } catch (e) {
+        failed.push(`${escHtml(item.title)} <small>(${escHtml(e.message)})</small>`);
+        if (++streak === 3) stopped = true;   // stop early instead of hammering Canvas into a lockout
       }
-
-      const pct = Math.round(((saved + errors) / total) * 100);
-      fill.style.width = pct + '%';
-      pText.textContent = `Saved ${saved + errors} of ${total}...`;
-      await new Promise(r => setTimeout(r, 150));
+      done++;
+      $('progressFill').style.width = Math.round(done / toSave.length * 100) + '%';
+      $('progressText').textContent = `Saved ${done - failed.length} of ${toSave.length}...`;
+      if (stopped) break;
+      await sleep(150);
     }
 
-    modifiedItems.clear();
-    progress.classList.remove('show');
+    document.body.classList.remove('saving');
+    $('loadBtn').disabled = false;
+    $('progressWrap').classList.remove('show');
     renderCourse();
-    updateSaveBtn();
-
-    if (errors === 0) {
-      showAlert('success', `✓ All ${saved} item${saved !== 1 ? 's' : ''} saved successfully to Canvas!`);
-    } else {
-      showAlert('warning', `⚠️ ${saved} saved, ${errors} failed. Check the browser console for details.`);
-    }
+    const saved = done - failed.length;
+    if (!failed.length) showAlert('success', `✓ ${plural(saved, 'item')} saved, and Canvas confirmed the dates.`);
+    else showAlert('warning', `⚠️ ${saved} saved, ${changedItems().length} not saved.${stopped ? ' I stopped after three failures in a row. Wait a few minutes, then click Save again.' : ' Click Save to try those again.'} Items not saved are still highlighted.<br>• ${failed.join('<br>• ')}`);
   }
 
-  async function saveItem(course, item) {
-    if (item.type === 'assignment') {
-      await canvasFetch(`/api/v1/courses/${course}/assignments/${item.id}`, 'PUT', {
-        assignment: { due_at: item.due, unlock_at: item.availableFrom, lock_at: item.until }
-      });
-    } else if (item.type === 'quiz') {
-      await canvasFetch(`/api/v1/courses/${course}/quizzes/${item.id}`, 'PUT', {
-        quiz: { due_at: item.due, unlock_at: item.availableFrom, lock_at: item.until }
-      });
-    } else if (item.type === 'discussion') {
-      await canvasFetch(`/api/v1/courses/${course}/discussion_topics/${item.id}`, 'PUT', {
-        delayed_post_at: item.availableFrom, lock_at: item.until
-      });
-    } else if (item.type === 'page') {
-      await canvasFetch(`/api/v1/courses/${course}/pages/${item.pageUrl || item.id}`, 'PUT', {
-        wiki_page: { unlock_at: item.availableFrom, lock_at: item.until }
-      });
-    }
-  }
+  $('fillOpen').addEventListener('change', () => $('fillOpenDateWrap').style.display = $('fillOpen').value === 'one' ? '' : 'none');
+  window.addEventListener('beforeunload', e => { if (changedItems().length) e.preventDefault(); });
 </script>
 </body>
 </html>
