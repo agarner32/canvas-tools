@@ -599,6 +599,14 @@
       return { weekNum: lastWeek, modules };
     });
   }
+  // "Module 1 is due" but "Modules 1 and 2 are due", whichever word the message uses
+  function fillMessage(text, modules, due) {
+    const plural = /^\s*modules\b|,|&|\band\b/i.test(modules);
+    return text
+      .replace(/\[modules\](\s+)(?:is|are)\b/g, (m, gap) => modules + gap + (plural ? 'are' : 'is'))
+      .replace(/\[modules\]/g, () => modules)
+      .replace(/\[date\]/g, () => due);
+  }
   function buildAnnouncements(schedule, startDateStr) {
     const announcements = [];
     // Parse as LOCAL date to avoid UTC-offset shifting the day
@@ -617,7 +625,7 @@
       activeDays.forEach(day => {
         const annDate = addDays(sunday, day.offset);
         const msgEl = $('msg_' + day.id);
-        const body = msgEl ? msgEl.value.replace(/\[modules\]/g, modules).replace(/\[date\]/g, shortDue) : '';
+        const body = msgEl ? fillMessage(msgEl.value, modules, shortDue) : '';
         announcements.push({
           day: day.label.slice(0, 3),
           date: annDate,
