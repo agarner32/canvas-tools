@@ -132,6 +132,11 @@ input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(74,144,217,.12)
         <p class="hint">White works well on dark headers. Black is better for lighter colors.</p>
       </div>
       <div class="field" style="margin:0;margin-top:16px">
+        <label for="brk">Break week (optional)</label>
+        <input type="date" id="brk" style="padding:8px 11px;border:1px solid var(--bdr);border-radius:var(--rs);font-family:inherit;font-size:13px">
+        <p class="hint">Any day in the week off, such as spring break. Keeps the week numbers right after the break.</p>
+      </div>
+      <div class="field" style="margin:0;margin-top:16px">
         <label>Output filename</label>
         <input type="text" id="fname" value="card-course.html" style="width:100%;font-family:'DM Mono',monospace;font-size:13px">
         <p class="hint">Use a clear name so you can tell courses apart.</p>
@@ -253,19 +258,20 @@ async function apiFetch(path) {
 
 async function apiFetchAll(path) {
   var results = [];
-  var url = 'https://' + G('dom').value.trim() + path + (path.indexOf('?') >= 0 ? '&' : '?') + 'per_page=100';
-  while (url) {
-    var res = await fetch(PROXY + '?url=' + encodeURIComponent(url), {
-      headers: { 'Authorization': 'Bearer ' + G('tok').value.trim(), 'Accept': 'application/json' }
-    });
-    if (!res.ok) throw new Error('Canvas API ' + res.status);
-    var data = await res.json();
+  for (var page = 1; page <= 50; page++) {
+    var data = await apiFetch(path + (path.indexOf('?') >= 0 ? '&' : '?') + 'per_page=100&page=' + page);
+    if (!Array.isArray(data)) throw new Error('Canvas sent back something unexpected');
     results = results.concat(data);
-    var link = res.headers.get('Link') || '';
-    var m = link.match(/<([^>]+)>;\s*rel="next"/);
-    url = m ? m[1] : null;
+    if (data.length < 100) break;
   }
   return results;
+}
+
+// Monday of the week, as YYYY-MM-DD, from a date box value
+function mondayOf(str) {
+  var p = str.split('-').map(Number), d = new Date(p[0], p[1] - 1, p[2]);
+  d.setDate(d.getDate() + (d.getDay() === 0 ? -6 : 1 - d.getDay()));
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 
 async function pullAndGenerate() {
@@ -285,40 +291,31 @@ async function pullAndGenerate() {
   setProgress(5, 'Connecting to Canvas...');
 
   try {
-    setProgress(10, 'Fetching modules...');
-    var modules = await apiFetchAll('/api/v1/courses/' + course + '/modules');
-    setProgress(20, 'Found ' + modules.length + ' modules. Fetching items...');
+    setProgress(10, 'Fetching assignments...');
+    var base = '/api/v1/courses/' + course;
+    var assignments = await apiFetchAll(base + '/assignments?override_assignment_dates=false');
+    var byId = {}, byQuiz = {}, byTopic = {};
+    assignments.forEach(function(a) {
+      byId[a.id] = a;
+      if (a.quiz_id) byQuiz[a.quiz_id] = a;
+      if (a.discussion_topic) byTopic[a.discussion_topic.id] = a;
+    });
+    setProgress(50, 'Fetching modules...');
+    var modules = await apiFetchAll(base + '/modules?include[]=items');
 
-    var allItems = [];
-    var processed = 0;
-
+    var allItems = [], seen = {}, noDate = [];
     for (var mi = 0; mi < modules.length; mi++) {
       var mod = modules[mi];
-      var items = await apiFetchAll('/api/v1/courses/' + course + '/modules/' + mod.id + '/items');
-      for (var ii = 0; ii < items.length; ii++) {
-        var item = items[ii];
-        var type = (item.type || '').toLowerCase();
-        if (['assignment','quiz','discussion','discussiontopic'].indexOf(type) < 0) continue;
-        var itemId = item.content_id || item.id;
-        var dueAt = null;
-        var ntype = type === 'discussiontopic' ? 'discussion' : type;
-        try {
-          var d;
-          if (type === 'assignment') {
-            d = await apiFetch('/api/v1/courses/' + course + '/assignments/' + itemId);
-            dueAt = d.due_at || null;
-          } else if (type === 'quiz') {
-            d = await apiFetch('/api/v1/courses/' + course + '/quizzes/' + itemId);
-            dueAt = d.due_at || null;
-          } else {
-            d = await apiFetch('/api/v1/courses/' + course + '/discussion_topics/' + itemId);
-            dueAt = d.assignment ? d.assignment.due_at : null;
-          }
-        } catch(e) {}
-        if (dueAt) allItems.push({ moduleId: mod.id, moduleName: mod.name, title: item.title, type: ntype, dueAt: dueAt });
-      }
-      processed++;
-      setProgress(20 + Math.round(processed / modules.length * 70), 'Processing module ' + processed + ' of ' + modules.length + '...');
+      var items = mod.items;
+      if (!items || items.length < (mod.items_count || 0)) items = await apiFetchAll(base + '/modules/' + mod.id + '/items');
+      items.forEach(function(item) {
+        var a = item.type === 'Assignment' ? byId[item.content_id] : item.type === 'Quiz' ? byQuiz[item.content_id] : item.type === 'Discussion' ? byTopic[item.content_id] : null;
+        if (!a || seen[a.id]) return;
+        seen[a.id] = true;
+        if (!a.due_at) { noDate.push(item.title); return; }
+        var ntype = a.discussion_topic ? 'discussion' : (a.quiz_id || a.is_quiz_assignment || a.is_quiz_lti_assignment) ? 'quiz' : 'assignment';
+        allItems.push({ moduleId: mod.id, moduleName: mod.name, title: item.title, type: ntype, dueAt: a.due_at });
+      });
     }
 
     setProgress(95, 'Building card...');
@@ -331,14 +328,15 @@ async function pullAndGenerate() {
       return;
     }
 
-    cardHtml = buildCard(allItems, name, accent, textCol);
+    var brk = G('brk').value ? mondayOf(G('brk').value) : '';
+    cardHtml = buildCard(allItems, name, accent, textCol, brk);
     setProgress(100, 'Done!');
     showPreview(allItems, name, accent, textCol);
     G('previewCard').style.display = 'block';
     G('itemCount').textContent = allItems.length + ' items with due dates';
     G('iframeCode').textContent = '<iframe src="https://agarner32.github.io/canvas-tools/' + filename + '" width="100%" height="540" frameborder="0" scrolling="no" style="display:block;margin:0 auto;max-width:680px;"></iframe>';
     G('previewCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    showAlert('ok', 'Card generated with ' + allItems.length + ' items. Click Download when ready.');
+    showAlert('ok', 'Card generated with ' + allItems.length + ' items. Click Download when ready.' + (noDate.length ? '<br>Left out because they have no due date: ' + noDate.length + ' item(s), such as ' + String(noDate[0]).replace(/&/g,'&amp;').replace(/</g,'&lt;') + '.' : ''));
 
   } catch(e) {
     showAlert('err', 'Failed to fetch course data. Please check your API token and course ID.<br><small>' + e.message + '</small>');
@@ -349,8 +347,8 @@ async function pullAndGenerate() {
   setTimeout(function() { G('progWrap').classList.remove('show'); }, 1000);
 }
 
-function buildCard(items, courseName, ac, tc) {
-  var payload = JSON.stringify({ items: items, courseName: courseName, accentColor: ac, textColor: tc });
+function buildCard(items, courseName, ac, tc, brk) {
+  var payload = JSON.stringify({ items: items, courseName: courseName, accentColor: ac, textColor: tc, breakWeek: brk || '' }).replace(/&/g, '\\u0026').replace(/</g, '\\u003c');
   
   var lines = [
     '<!DOCTYPE html><html lang="en"><head>',
@@ -401,21 +399,24 @@ function buildCard(items, courseName, ac, tc) {
     'function wb(t){var d=new Date(t),day=d.getDay(),dm=day===0?-6:1-day,mon=new Date(d);mon.setDate(d.getDate()+dm);mon.setHours(0,0,0,0);var sun=new Date(mon);sun.setDate(mon.getDate()+6);sun.setHours(23,59,59,999);return{mon:mon,sun:sun};}',
     'function wr(mon,sun){if(mon.getMonth()===sun.getMonth())return MO[mon.getMonth()]+"\u00a0"+mon.getDate()+"\u2013"+sun.getDate();return MO[mon.getMonth()]+"\u00a0"+mon.getDate()+" \u2013 "+MO[sun.getMonth()]+"\u00a0"+sun.getDate();}',
     'function ti(t){return t==="quiz"?"\u2705":t==="discussion"?"\uD83D\uDCAC":"\uD83D\uDCDD";}',
-    'function wn(t,dd){var s=dd.slice().sort(function(a,b){return new Date(a)-new Date(b);}),f=new Date(s[0]),day=f.getDay(),dm=day===0?-6:1-day,fm=new Date(f);fm.setDate(f.getDate()+dm);fm.setHours(0,0,0,0);return Math.floor((t.getTime()-fm.getTime())/(7*24*60*60*1000))+1;}',
+    'function md(d){var x=new Date(d.getFullYear(),d.getMonth(),d.getDate()),k=x.getDay();x.setDate(x.getDate()+(k===0?-6:1-k));return x;}',
+    'function wks(a,b){return Math.round((b-a)/(7*24*60*60*1000));}',
+    'var BK=null;if(cfg.breakWeek){var bp=cfg.breakWeek.split("-").map(Number);BK=new Date(bp[0],bp[1]-1,bp[2]);}',
+    'function bn(){var m=BK.getMonth();return m===2||m===3?"Spring Break":m===10?"Thanksgiving Break":"Break Week";}',
     'function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}',
     'function render(){',
     '  var root=document.getElementById("root"),today=new Date(),b=wb(today),mon=b.mon,sun=b.sun,range=wr(mon,sun);',
     '  var dd=IT.map(function(i){return i.dueAt;});',
     '  var fd1=new Date(Math.min.apply(null,dd.map(function(d){return new Date(d);})));',
     '  var ld=new Date(Math.max.apply(null,dd.map(function(d){return new Date(d);})));',
-    '  // Find Monday of the week containing first due date',
-    '  var fd1day=fd1.getDay(),fd1diff=fd1day===0?-6:1-fd1day;',
-    '  var fd1local=new Date(fd1.getFullYear(),fd1.getMonth(),fd1.getDate()+fd1diff);',
-    '  var todayLocal=new Date(today.getFullYear(),today.getMonth(),today.getDate());',
+    '  var first=md(fd1);',
     '  var hdr=\'<div class="ch"><div class="hl"><span class="cn">\'+esc(CN)+\'</span></div></div>\';',
     '  if(today>ld){root.innerHTML=hdr+\'<div class="cb"><div class="sc"><div class="si">\u2713</div><div class="sm">Semester complete</div><div class="ss">Great work this semester!</div></div></div>\';return;}',
     '  var wi=IT.filter(function(i){var d=new Date(i.dueAt);return d>=mon&&d<=sun;});',
-    '  var num=wn(today,dd);',
+    '  if(mon<first){root.innerHTML=hdr+\'<div class="cb"><div class="sc"><div class="si">\uD83D\uDC4B</div><div class="sm">Course begins \'+fd(first)+\'</div><div class="ss">What is due each week will show up here.</div></div></div>\';return;}',
+    '  var onBreak=BK&&wks(BK,mon)===0;',
+    '  if(onBreak&&wi.length===0){root.innerHTML=hdr+\'<div class="cb"><div class="sc"><div class="sm">\'+bn()+\'</div><div class="ss">\'+range+\' \u00b7 Nothing is due this week. Enjoy the time off!</div></div></div>\';return;}',
+    '  var num=wks(first,mon)+1-(BK&&BK>first&&BK<mon?1:0);',
     '  var h=\'<div class="ch"><div class="hl"><span class="cn">\'+esc(CN)+\'</span><span class="wp">Week \'+num+\'</span></div><span class="dr">\'+range+\'</span></div>\';',
     '  if(wi.length===0){root.innerHTML=h+\'<div class="cb"><div class="nd">\u2714\uFE0F Nothing due this week</div></div>\';return;}',
     '  var bm={};',
